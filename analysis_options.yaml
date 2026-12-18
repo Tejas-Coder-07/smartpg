@@ -1,0 +1,7 @@
+# flutter_lints was already a dev dependency, but without this file its
+# rules never ran.
+include: package:flutter_lints/flutter.yaml
+
+analyzer:
+  exclude:
+    - functions/**

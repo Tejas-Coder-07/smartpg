@@ -1,0 +1,50 @@
+name: smartpg
+description: Multi-tenant PG/hostel/co-living management platform.
+publish_to: 'none'
+version: 0.1.0+1
+
+environment:
+  sdk: '>=3.10.0 <4.0.0'
+  # google_fonts 8 and BackdropFilter.grouped (used by the glass surfaces)
+  # both need a recent stable Flutter.
+  flutter: '>=3.38.0'
+
+dependencies:
+  flutter:
+    sdk: flutter
+  cupertino_icons: ^1.0.8
+
+  # Firebase — versions aligned to FlutterFire BoM 4.19.0 (Aug 2026).
+  # Run `flutterfire configure` after `flutter create .` to wire up your
+  # actual project; run `flutter pub outdated` before you ship to pick up
+  # anything newer.
+  firebase_core: ^4.14.0
+  firebase_auth: ^6.6.0
+  cloud_firestore: ^6.9.0
+  cloud_functions: ^6.4.0
+  firebase_messaging: ^16.6.0
+
+  # Demo mode (lib/core/config/app_mode.dart): an in-memory Firestore with
+  # sample data, so the app runs with no Firebase project. 4.4.x is the
+  # line that supports cloud_firestore 6.
+  fake_cloud_firestore: ^4.4.0
+
+  # State management
+  flutter_riverpod: ^3.2.1
+
+  # Routing — role-based redirects live in core/router/app_router.dart
+  go_router: ^17.2.2
+
+  intl: ^0.20.2
+
+  # UI — the glass surfaces, depth motion and type system.
+  flutter_animate: ^4.5.2
+  google_fonts: ^8.2.1
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^5.0.0
+
+flutter:
+  uses-material-design: true

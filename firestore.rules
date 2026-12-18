@@ -1,0 +1,190 @@
+rules_version = '2';
+
+// Tenant isolation model (PRD Section 6): every role check reads the
+// `role` and `pgIds` custom claims on the ID token — set exclusively by
+// Cloud Functions (see functions/src/index.ts) — never a field inside a
+// document a client could edit. A resident cannot promote themselves by
+// writing {"role": "pgAdmin"} into their own doc, because rules never look
+// there for role.
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // ---- helpers -----------------------------------------------------
+    function signedIn() {
+      return request.auth != null;
+    }
+
+    function role() {
+      return signedIn() ? request.auth.token.role : null;
+    }
+
+    function pgIds() {
+      return signedIn() && request.auth.token.pgIds is list
+        ? request.auth.token.pgIds
+        : [];
+    }
+
+    function isSuperAdmin() {
+      return role() == 'superAdmin';
+    }
+
+    function isPgAdminOf(pgId) {
+      return role() == 'pgAdmin' && pgId in pgIds();
+    }
+
+    function isResidentOf(pgId) {
+      return role() == 'resident' && pgId in pgIds();
+    }
+
+    function isStaffOf(pgId) {
+      return role() == 'staff' && pgId in pgIds();
+    }
+
+    function isMemberOf(pgId) {
+      return isPgAdminOf(pgId) || isResidentOf(pgId) || isStaffOf(pgId);
+    }
+
+    function isSelf(uid) {
+      return signedIn() && request.auth.uid == uid;
+    }
+
+    function onlyChanged(keys) {
+      return request.resource.data.diff(resource.data).affectedKeys().hasOnly(keys);
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    // ---- /users/{uid} — global profile, follows a resident across PGs -
+    match /users/{uid} {
+      allow read, create, update: if isSelf(uid);
+      allow delete: if false;
+    }
+
+    // ---- /pgDirectory/{pgId} — public PG cards for search -------------
+    // Written only by the syncPgDirectory Cloud Function (admin SDK
+    // bypasses rules), so a listing can never drift from the real PG.
+    match /pgDirectory/{pgId} {
+      allow read: if signedIn();
+      allow write: if false;
+    }
+
+    // ---- /pgs/{pgId} — tenant root -------------------------------------
+    match /pgs/{pgId} {
+      // Super Admin sees PG *metadata* (name, subscription, adminUids)
+      // only. It never gets read access to a subcollection below — Firestore
+      // rules don't cascade, so "no access to private tenant data" (PRD
+      // Section 3) is a structural guarantee, not a UI choice.
+      allow read: if isSuperAdmin() || isMemberOf(pgId);
+      allow create, delete: if isSuperAdmin();
+      // Super Admin edits the subscription; the PG Admin edits everything
+      // else, but can't hand themselves a paid plan or change who admins.
+      allow update: if
+        (isSuperAdmin() &&
+          onlyChanged(['subscriptionPlan', 'subscriptionStatus', 'renewsAt'])) ||
+        (isPgAdminOf(pgId) &&
+          onlyChanged(['name', 'address', 'upiId', 'rentBySharing', 'addons']));
+
+      match /rooms/{roomId} {
+        allow read: if isMemberOf(pgId);
+        allow write: if isPgAdminOf(pgId);
+      }
+
+      // A resident's own membership record. They may create it only as a
+      // pending join request carrying contact details — room, bed and rent
+      // are set by the approveResident function — and withdraw it while it
+      // is still pending. Everything financial is locked to PG Admin (or
+      // Cloud Function) writes, which is what stops a resident editing
+      // their own rent.
+      function isJoinRequest() {
+        return incoming().status == 'pending' &&
+          incoming().keys().hasOnly(
+            ['name', 'phone', 'sharingType', 'note', 'status', 'requestedAt']) &&
+          incoming().name is string && incoming().name.size() > 0 &&
+          incoming().name.size() <= 80;
+      }
+
+      match /residents/{uid} {
+        allow read: if isPgAdminOf(pgId) || isSelf(uid);
+        allow create: if isPgAdminOf(pgId) || (isSelf(uid) && isJoinRequest());
+        // A former resident (status `left`) may ask to come back: their old
+        // record is replaced by a fresh pending request.
+        allow update: if isPgAdminOf(pgId) ||
+          (isSelf(uid) && onlyChanged(['mealPreference', 'lastSeenAt'])) ||
+          (isSelf(uid) && resource.data.status == 'left' && isJoinRequest());
+        allow delete: if isPgAdminOf(pgId) ||
+          (isSelf(uid) && resource.data.status == 'pending');
+      }
+
+      match /staff/{staffId} {
+        allow read: if isPgAdminOf(pgId) ||
+          (isStaffOf(pgId) && request.auth.uid == staffId);
+        allow create, delete: if isPgAdminOf(pgId);
+        allow update: if isPgAdminOf(pgId) ||
+          (isStaffOf(pgId) && request.auth.uid == staffId &&
+           onlyChanged(['clockedIn', 'lastClockAt']));
+      }
+
+      // The financial source of truth. Residents never write here directly
+      // — rent postings and expense entries are admin- or Cloud-Function-
+      // driven — they can only read entries where they're the payer.
+      match /ledger/{entryId} {
+        allow read: if isPgAdminOf(pgId) ||
+          (isResidentOf(pgId) && resource.data.residentUid == request.auth.uid);
+        allow write: if isPgAdminOf(pgId);
+      }
+
+      match /tickets/{ticketId} {
+        allow read: if isMemberOf(pgId);
+        allow create: if isPgAdminOf(pgId) ||
+          (isResidentOf(pgId) &&
+           incoming().raisedBy == request.auth.uid &&
+           incoming().status == 'pending' &&
+           incoming().assignedTo == null);
+        // Staff only move the status of tickets assigned to them.
+        allow update: if isPgAdminOf(pgId) ||
+          (isStaffOf(pgId) &&
+           resource.data.assignedTo == request.auth.uid &&
+           onlyChanged(['status', 'resolvedAt']));
+        allow delete: if isPgAdminOf(pgId);
+      }
+
+      match /notices/{noticeId} {
+        allow read: if isMemberOf(pgId);
+        allow write: if isPgAdminOf(pgId);
+      }
+
+      // Residents flip In use / Free; only the admin adds or removes. A
+      // resident can take a free amenity, free their own, or free one
+      // someone left marked for more than three hours.
+      match /amenities/{amenityId} {
+        allow read: if isMemberOf(pgId);
+        allow create, delete: if isPgAdminOf(pgId);
+        allow update: if isPgAdminOf(pgId) ||
+          (isResidentOf(pgId) &&
+           onlyChanged(['inUse', 'usedBy', 'usedByName', 'since']) &&
+           ((incoming().usedBy == request.auth.uid &&
+             (resource.data.inUse == false ||
+              resource.data.usedBy == request.auth.uid)) ||
+            (incoming().usedBy == null &&
+             (resource.data.usedBy == request.auth.uid ||
+              (resource.data.since is timestamp &&
+               resource.data.since < request.time - duration.value(3, 'h'))))));
+      }
+
+      match /mealAttendance/{day}/entries/{uid} {
+        allow read: if isPgAdminOf(pgId) || (isResidentOf(pgId) && isSelf(uid));
+        allow write: if isPgAdminOf(pgId) || (isResidentOf(pgId) && isSelf(uid));
+      }
+
+      match /entryExitLogs/{logId} {
+        allow read: if isPgAdminOf(pgId) ||
+          (isResidentOf(pgId) && resource.data.uid == request.auth.uid);
+        allow create: if (isResidentOf(pgId) || isStaffOf(pgId)) &&
+          incoming().uid == request.auth.uid;
+        allow update, delete: if false; // append-only — a real entry/exit log
+      }
+    }
+  }
+}
