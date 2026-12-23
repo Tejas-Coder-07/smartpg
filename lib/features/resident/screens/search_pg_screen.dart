@@ -62,6 +62,17 @@ class _SearchPgScreenState extends ConsumerState<SearchPgScreen> {
       eyebrow: isResident ? 'Resident' : 'Welcome',
       title: isResident ? 'Join another PG' : 'Find your PG',
       backFallback: isResident ? Routes.resident : null,
+      topSearch: TextField(
+        onChanged: (v) => setState(() => _query = v.trim().toLowerCase()),
+        textInputAction: TextInputAction.search,
+        decoration: const InputDecoration(
+          isDense: true,
+          prefixIcon: Icon(Icons.search_rounded, size: 20),
+          hintText: 'PG name or area',
+          hintStyle: TextStyle(fontSize: 13),
+          contentPadding: EdgeInsets.symmetric(vertical: 10),
+        ),
+      ),
       children: [
         Text(
           isResident
@@ -101,16 +112,6 @@ class _SearchPgScreenState extends ConsumerState<SearchPgScreen> {
             },
           ),
         ] else ...[
-          const SectionLabel('Find your PG'),
-          TextField(
-            onChanged: (v) => setState(() => _query = v.trim().toLowerCase()),
-            textInputAction: TextInputAction.search,
-            decoration: const InputDecoration(
-              prefixIcon: Icon(Icons.search_rounded),
-              hintText: 'PG name or area',
-            ),
-          ),
-          const SizedBox(height: AppSpacing.md),
           AsyncView<List<PgListing>>(
             value: directory,
             data: (all) {

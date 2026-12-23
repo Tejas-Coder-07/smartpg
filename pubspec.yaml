@@ -40,6 +40,7 @@ dependencies:
   # UI — the glass surfaces, depth motion and type system.
   flutter_animate: ^4.5.2
   google_fonts: ^8.2.1
+  url_launcher: ^6.3.3
 
 dev_dependencies:
   flutter_test:
